@@ -1,0 +1,86 @@
+#include <iostream>
+#include <coroutine>
+#include <deque>
+#include <numeric>
+#include <optional>
+
+// Обгортка для сопрограми та налаштування контролера
+struct Task {
+    struct promise_type;
+    using handle_type = std::coroutine_handle<promise_type>;
+
+    struct promise_type {
+        std::optional<double> last_value;
+        int repeat_count = 0;
+
+        Task get_return_object() { return Task{handle_type::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { std::exit(1); }
+
+        // Логіка перехоплення значення та рішення про паузу
+        auto await_transform(double current_value) {
+            if (last_value.has_value() && *last_value == current_value) {
+                repeat_count++;
+            } else {
+                repeat_count = 1;
+                last_value = current_value;
+            }
+
+            if (repeat_count >= 3) {
+                repeat_count = 0; // Скидання лічильника після спрацювання
+                std::cout << "[Controller]: 3 однакові числа. Пауза.\n";
+                return std::suspend_always{};
+            }
+            return std::suspend_never{};
+        }
+    };
+
+    handle_type h;
+    Task(handle_type h) : h(h) {}
+    ~Task() { if (h) h.destroy(); }
+
+    void resume() { if (h && !h.done()) h.resume(); }
+    bool done() const { return h.done(); }
+};
+
+// Основна логіка: читання та обчислення середнього
+Task process_stream() {
+    std::deque<double> window;
+    double number;
+
+    std::cout << "Введіть числа (літера для завершення):" << std::endl;
+
+    while (std::cin >> number) {
+        // Оновлення вікна (останні 10)
+        window.push_back(number);
+        if (window.size() > 10) window.pop_front();
+
+        // Обчислення та вивід
+        double sum = std::accumulate(window.begin(), window.end(), 0.0);
+        std::cout << " -> Число: " << number << " | Середнє: " << (sum / window.size()) << std::endl;
+
+        // Передача значення контролеру (без знання про логіку паузи)
+        co_await number;
+    }
+}
+
+// Запуск та керування відновленням
+int main() {
+    Task t = process_stream();
+    t.resume();
+
+    while (!t.done()) {
+        std::cout << ">>> Main: Пауза. Натисніть Enter...";
+        
+        // Очистка буфера перед очікуванням Enter
+        std::cin.clear();
+        if (std::cin.rdbuf()->in_avail() > 0) std::cin.ignore(10000, '\n');
+        std::cin.get(); 
+
+        t.resume();
+    }
+
+    return 0;
+}
